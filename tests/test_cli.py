@@ -74,3 +74,12 @@ def test_impossible_schedule(capsys):
 def test_count_must_be_positive(capsys):
     rc = main(["0 3 * * *", "--count", "0"])
     assert rc == 2
+
+
+def test_non_ascii_digit_input_is_an_error_not_a_traceback(capsys):
+    # Regression: '²' passed str.isdigit() but not int(), escaping
+    # main() as a raw ValueError and printing a traceback.
+    rc = main(["² * * * *"])
+    captured = capsys.readouterr()
+    assert rc == 2
+    assert "Error:" in captured.err and "Traceback" not in captured.err
