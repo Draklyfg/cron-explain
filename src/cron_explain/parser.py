@@ -143,6 +143,17 @@ def _fail(f: Field, en: str, zh: str) -> CronError:
     )
 
 
+def _is_uint(text: str) -> bool:
+    """True only for plain ASCII digits.
+
+    ``str.isdigit`` also accepts characters ``int()`` then rejects
+    (superscripts like '²') — which used to leak a raw ValueError out
+    of the parser — and digit characters from other scripts, which
+    real cron would not accept either.
+    """
+    return text.isascii() and text.isdigit()
+
+
 def _resolve(f: Field, token: str, names: dict | None,
              hint_en: str, hint_zh: str) -> int:
     """Turn one endpoint token (number or name) into an int, or fail well."""
@@ -151,7 +162,7 @@ def _resolve(f: Field, token: str, names: dict | None,
         raise _fail(f,
                     "empty value in list (check for doubled or trailing commas)",
                     "列表里有空值（检查一下有没有连续的逗号，或者结尾多了个逗号）")
-    if token.isdigit():
+    if _is_uint(token):
         value = int(token)
     elif token.isalpha():
         if names is None:
@@ -185,7 +196,7 @@ def _parse_step(f: Field, item: str) -> tuple[str, int | None]:
     if "/" not in item:
         return item, None
     base, _, step_text = item.partition("/")
-    if not step_text.isdigit():
+    if not _is_uint(step_text):
         raise _fail(f,
                     f"bad step in {item!r} (expected something like '*/15' or '1-30/2')",
                     f"{item!r} 里的步长写错了（应该是 '*/15' 或 '1-30/2' 这种形式）")
@@ -414,7 +425,7 @@ def _looks_like_year(token: str) -> bool:
     for piece in token.split(","):
         base = piece.split("/")[0]
         for endpoint in base.split("-"):
-            if not (endpoint.isdigit() and len(endpoint) == 4
+            if not (_is_uint(endpoint) and len(endpoint) == 4
                     and 1970 <= int(endpoint) <= 2099):
                 return False
     return True
