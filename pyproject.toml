@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cron-explain"
-version = "0.1.0"
+version = "0.1.1"
 description = "Explain cron expressions in plain English and Chinese, and show the next run times."
 readme = "README.md"
 requires-python = ">=3.11"
