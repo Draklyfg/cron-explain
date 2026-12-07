@@ -110,3 +110,20 @@ def test_unknown_alias():
 def test_empty_expression():
     e = err("   ")
     assert "empty expression" in e.en
+
+
+def test_non_ascii_digits_are_clean_errors_not_tracebacks():
+    # Regression: str.isdigit() accepts characters int() rejects
+    # (superscript '²') and non-ASCII digits real cron would not take;
+    # these used to escape parse() as a raw ValueError, so the CLI
+    # printed a Python traceback instead of an error message.
+    for expression in ["² * * * *", "* * * * ²", "*/² * * * *",
+                       "١٢ * * * *", "５ * * * *", "0 0 * * ٥/٢"]:
+        e = err(expression)
+        assert "field" in e.en
+
+
+def test_field_count_error_with_non_ascii_year_token():
+    # Regression: the year-field detector had the same isdigit() hole.
+    e = err("0 3 * * 1-5 ²⁰²⁶")
+    assert "expected 5 fields" in e.en and "got 6" in e.en
