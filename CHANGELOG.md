@@ -6,6 +6,22 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-07
+
+### Fixed
+
+- Non-ASCII digit characters in an expression (a superscript like
+  `²`, Arabic-Indic or full-width digits) no longer escape the
+  parser as a raw `ValueError`: `str.isdigit()` accepts characters
+  that `int()` then rejects, and the CLI printed a Python traceback
+  for input like `² * * * *`, breaking the "no error is ever a
+  traceback" promise. Such input now gets the normal bilingual
+  parse error, in field values, in steps, and in the year-field
+  detector for 6-field expressions. Next-run results were also
+  re-verified against croniter over roughly 6,500 generated
+  expressions (numeric and name-based fields); the only differences
+  remain the two deliberate ones documented in the README.
+
 ## [0.1.0] - 2026-12-05
 
 ### Added
