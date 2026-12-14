@@ -83,3 +83,45 @@ def test_non_ascii_digit_input_is_an_error_not_a_traceback(capsys):
     captured = capsys.readouterr()
     assert rc == 2
     assert "Error:" in captured.err and "Traceback" not in captured.err
+
+
+def test_from_at_calendar_end_is_an_error_not_a_traceback(capsys):
+    rc = main(["0 0 * * *", "--from", "9999-12-31T23:59", "--tz", "UTC"])
+    captured = capsys.readouterr()
+    assert rc == 2
+    assert "year 9999" in captured.err
+    assert "9999 年" in captured.err
+    assert "Traceback" not in captured.err
+
+
+def test_from_conversion_past_calendar_end_is_an_error(capsys):
+    # 9999-12-31T23:59+00:00 in Asia/Shanghai is already year 10000.
+    rc = main(["0 0 * * *", "--from", "9999-12-31T23:59+00:00",
+               "--tz", "Asia/Shanghai"])
+    captured = capsys.readouterr()
+    assert rc == 2
+    assert "year 9999" in captured.err
+    assert "Traceback" not in captured.err
+
+
+def test_from_in_the_9900s_works(capsys):
+    rc = main(["0 0 * * *", "--from", "9990-01-01", "--tz", "UTC"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "9990-01-02 00:00" in out
+
+
+def test_impossible_schedule_message_names_the_window(capsys):
+    rc = main(["0 0 31 2 *", *FROM])
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert "next 40 years" in captured.err
+    assert "未来 40 年" in captured.err
+
+
+def test_huge_digit_input_is_an_error_not_a_traceback(capsys):
+    rc = main(["9" * 5000 + " * * * *"])
+    captured = capsys.readouterr()
+    assert rc == 2
+    assert "too many digits" in captured.err
+    assert "Traceback" not in captured.err
