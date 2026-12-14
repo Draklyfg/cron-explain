@@ -157,7 +157,9 @@ differences:
   Quartz-only; the warning in the output is the point.
 - Around DST transitions, run times are computed in wall-clock time
   in the chosen zone; a job scheduled inside the spring-forward gap
-  is shown at its nominal local time.
+  is shown at its nominal local time, and in the fall-back repeated
+  hour each wall-clock time is listed once — the first pass through
+  that hour — not twice.
 - The search window for next runs is generous (a Feb-29 schedule is
   found years ahead), but a schedule that can never fire returns an
   explicit "no run times found" message instead of hanging.
