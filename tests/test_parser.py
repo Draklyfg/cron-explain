@@ -119,3 +119,11 @@ def test_degenerate_range_is_a_single_value():
     assert parse("0 0 * 12-12 *").month.values == {12}
     assert parse("0 0 * * 7/2").dow.values == {0, 2, 4, 6}
     assert parse("0 0 * * 7/6").dow.values == {0, 6}
+
+
+def test_repeated_specials_are_deduplicated():
+    assert parse("0 0 L,L * *").dom.dom_last_offsets == [0]
+    assert parse("0 0 L-3,L-3 * *").dom.dom_last_offsets == [3]
+    assert parse("0 0 15W,15W * *").dom.dom_nearest_weekdays == [15]
+    assert parse("0 0 * * 5L,5L").dow.dow_lasts == [5]
+    assert parse("0 0 * * 5#3,5#3").dow.dow_nths == [(5, 3)]
