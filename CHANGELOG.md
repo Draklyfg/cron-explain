@@ -6,6 +6,44 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - 2026-12-14
+
+### Fixed
+
+- Explanations no longer contradict the schedule when one side of
+  the day-of-month / day-of-week OR rule is written out in full:
+  `0 0 1-31 * 5` and `0 0 15 * 0-6` run every day, and now say so
+  instead of naming only the Friday / only the 15th.
+- Step phrases keep their bounds and stop claiming a rhythm that
+  does not exist: `0-10/3` in a list is no longer plain "every 3
+  hours", `*/100` minutes is minute 0, `*/31` day-of-month is
+  day 1, `*/13` months is January, non-dividing steps such as
+  `*/7` minutes list the values that actually occur, and `*/2`
+  day-of-month is described as the odd-numbered days (it resets
+  every month).
+- A field with thousands of digits (value, step, `L-n`, `dW`,
+  `d#n`, day-of-week step) now gets the normal bilingual parse
+  error instead of leaking the interpreter's int-conversion limit
+  as a traceback. Non-ASCII digits in Quartz specials (`L-٢`,
+  `١٥W`, `٥#٢`, ...) are rejected like everywhere else.
+- The next-run search window is 40 years instead of 10, so rare
+  schedules such as the fifth Saturday of February
+  (`0 0 * 2 6#5`, next in 2048) are found instead of being
+  reported as possibly never firing. Impossible schedules still
+  return promptly.
+- `--from` near the end of the calendar (year 9999), including
+  time-zone conversions that would land in year 10000, now gets a
+  bilingual error instead of an `OverflowError` traceback; the
+  search horizon is clamped so late-9900s start times work.
+- Notes follow what was actually written: a bare `L` in
+  day-of-week now carries the Quartz-extension warning, `*/2`
+  no longer triggers the "7 means Sunday" note, and `7/2` /
+  `7#2` / `7L` now do.
+- Repeated specials (`L,L`, `5L,5L`, ...) are explained once, and
+  degenerate ranges (`5-5`) are described as the single value.
+- The README now documents the fall-back repeated hour: each
+  wall-clock time is listed once, not twice.
+
 ## [0.1.1] - 2026-12-07
 
 ### Fixed
