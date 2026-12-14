@@ -8,6 +8,7 @@ most common cron misunderstanding.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field as dc_field
 
 from .parser import CronExpression, Field, expanded_is_star
@@ -58,20 +59,58 @@ def _is_all(f: Field) -> bool:
 
 
 def _single(f: Field) -> int | None:
-    if len(f.values) == 1 and len(f.items) == 1 and f.items[0].kind == "value":
+    """The only value, however it was written ('5', '5-5', '*/100')."""
+    if len(f.values) == 1:
         return next(iter(f.values))
     return None
 
 
+# Length of one full cycle per field; day-of-month has none, because
+# months do not all have the same number of days.
+_CYCLE = {1: 60, 2: 24, 4: 12, 5: 7}
+
+
+def _item_values(item) -> list[int]:
+    return list(range(item.start, item.end + 1, item.step or 1))
+
+
+def _covers_full(f: Field, item) -> bool:
+    """Whether a step item walks the field's whole range ('*/n', '0-59/n')."""
+    # for day-of-week the natural top is 7, values live in 0..6
+    return item.start == f.lo and item.end in (f.hi, f.hi - 1)
+
+
+def _step_regular(f: Field, step: int) -> bool:
+    """Whether 'every n' stays true across the field's cycle boundary.
+
+    '*/15' minutes really is every 15 minutes, but '*/7' minutes is
+    0, 7, ..., 56 and then 0 again four minutes later, and '*/100'
+    is just minute 0 — calling either 'every n' would mislead.
+    Day-of-month steps reset every month, so they are never regular
+    in this sense ('*/2' is the odd days, not a 2-day rhythm).
+    """
+    cycle = _CYCLE.get(f.index)
+    return cycle is not None and cycle % step == 0
+
+
 def _step_full(f: Field) -> int | None:
-    """The step if the field is exactly '*/n' with n > 1."""
+    """The step if the field is exactly a regular full-range '*/n', n > 1."""
     if len(f.items) == 1:
         item = f.items[0]
-        if item.kind == "step" and item.start == f.lo and item.step and item.step > 1:
-            # for day-of-week the natural top is 7, values live in 0..6
-            if item.end in (f.hi, f.hi - 1):
-                return item.step
+        if item.kind == "step" and item.step and item.step > 1 \
+                and _covers_full(f, item) and _step_regular(f, item.step):
+            return item.step
     return None
+
+
+def _full_step_irregular(f: Field) -> bool:
+    """A lone full-range step that 'every n' would misdescribe."""
+    if len(f.items) == 1:
+        item = f.items[0]
+        return (item.kind == "step" and item.step is not None
+                and item.step > 1 and _covers_full(f, item)
+                and not _step_regular(f, item.step))
+    return False
 
 
 def _contiguous_arc(values: frozenset[int], cycle: int | None = None) -> tuple[int, int] | None:
@@ -111,6 +150,10 @@ def _num_clause_en(f: Field, singular: str, plural: str, fmt=str) -> str | None:
         return f"{plural} {fmt(item.start)} through {fmt(item.end)}"
     if len(f.items) == 1 and f.items[0].kind == "step":
         item = f.items[0]
+        if _covers_full(f, item):
+            # '*/7' / '*/100': 'every n' would lie across the cycle
+            # boundary, so name the values that actually occur.
+            return f"{plural} {_join_en([fmt(v) for v in _item_values(item)])}"
         return (f"every {item.step} {plural} from {singular} "
                 f"{fmt(item.start)} through {fmt(item.end)}")
     if any(item.kind == "step" for item in f.items):
@@ -119,13 +162,26 @@ def _num_clause_en(f: Field, singular: str, plural: str, fmt=str) -> str | None:
             if item.kind == "value":
                 phrases.append(f"{singular} {fmt(item.start)}")
             elif item.kind == "range":
-                phrases.append(f"{plural} {fmt(item.start)} through {fmt(item.end)}")
-            elif item.kind == "step" and item.start == f.lo:
-                phrases.append(f"every {item.step} {plural}")
+                if item.start == item.end:
+                    phrases.append(f"{singular} {fmt(item.start)}")
+                else:
+                    phrases.append(
+                        f"{plural} {fmt(item.start)} through {fmt(item.end)}")
             elif item.kind == "step":
-                phrases.append(
-                    f"every {item.step} {plural} from {singular} "
-                    f"{fmt(item.start)} through {fmt(item.end)}")
+                values = _item_values(item)
+                if len(values) == 1:
+                    phrases.append(f"{singular} {fmt(values[0])}")
+                elif _covers_full(f, item) and _step_regular(f, item.step):
+                    phrases.append(f"every {item.step} {plural}")
+                elif _covers_full(f, item):
+                    phrases.append(
+                        f"{plural} {_join_en([fmt(v) for v in values])}")
+                else:
+                    # A bounded step must keep its upper bound:
+                    # '0-10/3' is not 'every 3 hours'.
+                    phrases.append(
+                        f"every {item.step} {plural} from {singular} "
+                        f"{fmt(item.start)} through {fmt(item.end)}")
         return _join_en(phrases)
     arc = _contiguous_arc(f.values)
     if arc is not None:
@@ -188,13 +244,28 @@ def _dom_clause_en(f: Field) -> str | None:
                 if item.kind == "value":
                     phrases.append(f"day {item.start} of the month")
                 elif item.kind == "range":
-                    phrases.append(f"days {item.start} through {item.end} of the month")
-                elif item.kind == "step" and item.start == f.lo:
-                    phrases.append(f"every {item.step} days")
+                    if item.start == item.end:
+                        phrases.append(f"day {item.start} of the month")
+                    else:
+                        phrases.append(
+                            f"days {item.start} through {item.end} of the month")
                 elif item.kind == "step":
-                    phrases.append(
-                        f"every {item.step} days from day {item.start} "
-                        f"through {item.end} of the month")
+                    values = _item_values(item)
+                    if len(values) == 1:
+                        phrases.append(f"day {values[0]} of the month")
+                    elif _covers_full(f, item) and item.step == 1:
+                        phrases.append("every day")
+                    elif _covers_full(f, item) and item.step == 2:
+                        # Resets each month: the odd days, not a rhythm.
+                        phrases.append("odd-numbered days of the month")
+                    elif _covers_full(f, item):
+                        phrases.append(
+                            f"days {_join_en([str(v) for v in values])} "
+                            "of the month")
+                    else:
+                        phrases.append(
+                            f"every {item.step} days from day {item.start} "
+                            f"through {item.end} of the month")
             parts.extend(phrases)
         else:
             single = _single(f)
@@ -241,6 +312,8 @@ def _month_clause_en(f: Field) -> str | None:
         return f"in {fmt(item.start)} through {fmt(item.end)}"
     if len(f.items) == 1 and f.items[0].kind == "step":
         item = f.items[0]
+        if _covers_full(f, item):
+            return f"in {_join_en([fmt(v) for v in _item_values(item)])}"
         return f"in {fmt(item.start)} through {fmt(item.end)}, every {item.step} months"
     if any(item.kind == "step" for item in f.items):
         return _num_clause_en(f, "month", "months", fmt)
@@ -269,19 +342,31 @@ def _num_clause_zh(f: Field, unit: str, fmt=str) -> str | None:
         return f"{fmt(item.start)} 到 {fmt(item.end)}"
     if len(f.items) == 1 and f.items[0].kind == "step":
         item = f.items[0]
-        return f"{fmt(item.start)} 到 {fmt(item.end)}每 {item.step} {unit}"
+        if _covers_full(f, item):
+            return _join_zh([fmt(v) for v in _item_values(item)])
+        return f"{fmt(item.start)} 到 {fmt(item.end)} 每 {item.step} {unit}"
     if any(item.kind == "step" for item in f.items):
         phrases = []
         for item in f.items:
             if item.kind == "value":
                 phrases.append(fmt(item.start))
             elif item.kind == "range":
-                phrases.append(f"{fmt(item.start)} 到 {fmt(item.end)}")
-            elif item.kind == "step" and item.start == f.lo:
-                phrases.append(f"每 {item.step} {unit}")
+                if item.start == item.end:
+                    phrases.append(fmt(item.start))
+                else:
+                    phrases.append(f"{fmt(item.start)} 到 {fmt(item.end)}")
             elif item.kind == "step":
-                phrases.append(
-                    f"{fmt(item.start)} 到 {fmt(item.end)}每 {item.step} {unit}")
+                values = _item_values(item)
+                if len(values) == 1:
+                    phrases.append(fmt(values[0]))
+                elif _covers_full(f, item) and _step_regular(f, item.step):
+                    phrases.append(f"每 {item.step} {unit}")
+                elif _covers_full(f, item):
+                    phrases.append(_join_zh([fmt(v) for v in values]))
+                else:
+                    phrases.append(
+                        f"{fmt(item.start)} 到 {fmt(item.end)} "
+                        f"每 {item.step} {unit}")
         return _join_zh(phrases)
     arc = _contiguous_arc(f.values)
     if arc is not None:
@@ -297,6 +382,8 @@ def _minute_clause_zh(f: Field) -> str:
     if single is not None:
         return f"第 {single} 分钟"
     body = _num_clause_zh(f, "分钟")
+    if _full_step_irregular(f):
+        return f"第 {body} 分钟"
     if any(item.kind == "step" for item in f.items):
         return body
     return f"第 {body} 分钟"
@@ -322,7 +409,8 @@ def _time_zh(expr: CronExpression) -> str:
         if _is_all(m):
             return f"每 {h_step} 小时的每一分钟"
         return f"每 {h_step} 小时的{m_clause}"
-    if len(h.items) == 1 and h.items[0].kind == "range" and h.items[0].step is None:
+    if len(h.items) == 1 and h.items[0].kind == "range" \
+            and h.items[0].start != h.items[0].end:
         item = h.items[0]
         if _is_all(m):
             return f"{item.start} 点到 {item.end} 点的每一分钟"
@@ -330,6 +418,8 @@ def _time_zh(expr: CronExpression) -> str:
             return f"{item.start} 点到 {item.end} 点每小时整点"
         return f"{item.start} 点到 {item.end} 点每小时的{m_clause}"
     h_body = _num_clause_zh(h, "小时")
+    if _full_step_irregular(h) and _single(h) is None:
+        h_body = f"{h_body} 点"
     if _is_all(m):
         return f"{h_body} 点这一小时的每分钟" if _single(h) is not None \
             else f"{h_body}的每一分钟"
@@ -365,9 +455,26 @@ def _dom_clause_zh(f: Field) -> str | None:
                 if item.kind == "value":
                     parts.append(f"每月 {item.start} 日")
                 elif item.kind == "range":
-                    parts.append(f"每月 {item.start} 日至 {item.end} 日")
-                elif item.kind == "step" and item.start == f.lo:
-                    parts.append(f"每 {item.step} 天")
+                    if item.start == item.end:
+                        parts.append(f"每月 {item.start} 日")
+                    else:
+                        parts.append(
+                            f"每月 {item.start} 日至 {item.end} 日")
+                elif item.kind == "step":
+                    values = _item_values(item)
+                    if len(values) == 1:
+                        parts.append(f"每月 {values[0]} 日")
+                    elif _covers_full(f, item) and item.step == 1:
+                        parts.append("每天")
+                    elif _covers_full(f, item) and item.step == 2:
+                        parts.append("每月奇数日")
+                    elif _covers_full(f, item):
+                        parts.append("每月 " + _join_zh(
+                            [f"{v} 日" for v in values]))
+                    else:
+                        parts.append(
+                            f"每月 {item.start} 日至 {item.end} 日 "
+                            f"每 {item.step} 天")
                 elif item.kind == "step":
                     parts.append(
                         f"每月 {item.start} 日至 {item.end} 日每 {item.step} 天")
@@ -410,6 +517,9 @@ def _month_clause_zh(f: Field) -> str | None:
         return f"仅在 {fmt(item.start)}至{fmt(item.end)}"
     if len(f.items) == 1 and f.items[0].kind == "step":
         item = f.items[0]
+        if _covers_full(f, item):
+            return "仅在 " + _join_zh(
+                [fmt(v) for v in _item_values(item)])
         return f"仅在 {fmt(item.start)}至{fmt(item.end)}，每 {item.step} 个月"
     if any(item.kind == "step" for item in f.items):
         return _num_clause_zh(f, "个月", fmt)
@@ -428,7 +538,12 @@ def _uses_quartz_extensions(expr: CronExpression) -> list[str]:
     raws = {f.index: f.raw for f in expr.fields}
     if any("?" in r for r in raws.values()):
         used.append("?")
-    if expr.dom.dom_last_offsets or expr.dom.dom_last_weekday or expr.dow.dow_lasts:
+    # A bare 'L' in day-of-week (Saturday) leaves no special behind in
+    # the parsed field, so it has to be spotted in the raw text.
+    dow_bare_l = any(item.upper() == "L"
+                     for item in expr.dow.raw.split(","))
+    if expr.dom.dom_last_offsets or expr.dom.dom_last_weekday \
+            or expr.dow.dow_lasts or dow_bare_l:
         used.append("L")
     if expr.dom.dom_nearest_weekdays or expr.dom.dom_last_weekday:
         used.append("W")
@@ -438,7 +553,32 @@ def _uses_quartz_extensions(expr: CronExpression) -> list[str]:
 
 
 def _uses_seven_for_sunday(expr: CronExpression) -> bool:
-    return any(item.start == 7 or item.end == 7 for item in expr.dow.items)
+    """Whether the user actually wrote a 7 meaning Sunday.
+
+    Judged on the raw tokens, not the expanded items: '*/2' expands
+    over a range ending at 7 without the user writing one, while
+    '7/2' and '7#2' normalize the 7 away before it reaches an item.
+    Only the part before any '/' counts, so a step of 7 ('*/7')
+    does not trigger it either.
+    """
+    for item in expr.dow.raw.split(","):
+        base = item.split("/")[0]
+        if re.search(r"(?<![0-9])0*7(?=$|[-#Ll])", base):
+            return True
+    return False
+
+
+def _dom_every_day(f: Field) -> bool:
+    """Whether the day-of-month side matches every calendar day."""
+    if f.values == frozenset(range(1, 32)):
+        return True
+    # Days 1-30 plus 'L' also cover the 31st of a long month.
+    return 0 in f.dom_last_offsets and \
+        frozenset(range(1, 31)) <= f.values
+
+
+def _dow_every_day(f: Field) -> bool:
+    return f.values == frozenset(range(7))
 
 
 def explain(expr: CronExpression) -> Explanation:
@@ -452,9 +592,19 @@ def explain(expr: CronExpression) -> Explanation:
     both_restricted = not expanded_is_star(expr.dom, expr.dow) \
         and not expanded_is_star(expr.dow, expr.dom)
 
+    # Both sides restricted means OR — so if one side, though written
+    # out in full ('1-31', '0-6', '*/1', ...), actually matches every
+    # day, the job runs every day.  Naming only the other side
+    # ('Friday', 'day 15') would state the opposite of the truth.
+    every_day = both_restricted and (_dom_every_day(expr.dom)
+                                     or _dow_every_day(expr.dow))
+
     en_parts = [time_en]
     zh_parts = [time_zh]
-    if dom_en and dow_en:
+    if every_day:
+        en_parts.append("every day")
+        zh_parts.append("每天")
+    elif dom_en and dow_en:
         en_parts.append(f"{dom_en}, and also {dow_en}")
         zh_parts.append(f"{dom_zh}，以及{dow_zh}")
     elif dom_en:
