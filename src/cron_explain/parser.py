@@ -154,6 +154,34 @@ def _is_uint(text: str) -> bool:
     return text.isascii() and text.isdigit()
 
 
+# Far above anything a cron field can mean, far below the interpreter's
+# own limit on int() string conversion (which raises a bare ValueError
+# for a few thousand digits — that used to leak out as a traceback).
+_MAX_DIGITS = 18
+
+
+def _capped_int(f: Field, text: str) -> int:
+    """int() for user-supplied digits, with a sane digit-count cap.
+
+    Leading zeros do not count towards the cap, so '0005' is just 5.
+    The offending text is not echoed back: it may be thousands of
+    digits long.
+    """
+    significant = text.lstrip("0") or "0"
+    if len(significant) > _MAX_DIGITS:
+        raise _fail(f,
+                    "a number here has far too many digits — no cron "
+                    "value or step is anywhere near that large",
+                    "这里有个数字的位数太多了——cron 的值和步长都不可能"
+                    "有这么大")
+    return int(significant)
+
+
+def _append_unique(values: list, value) -> None:
+    if value not in values:
+        values.append(value)
+
+
 def _resolve(f: Field, token: str, names: dict | None,
              hint_en: str, hint_zh: str) -> int:
     """Turn one endpoint token (number or name) into an int, or fail well."""
@@ -163,7 +191,7 @@ def _resolve(f: Field, token: str, names: dict | None,
                     "empty value in list (check for doubled or trailing commas)",
                     "列表里有空值（检查一下有没有连续的逗号，或者结尾多了个逗号）")
     if _is_uint(token):
-        value = int(token)
+        value = _capped_int(f, token)
     elif token.isalpha():
         if names is None:
             raise _fail(f,
@@ -200,7 +228,7 @@ def _parse_step(f: Field, item: str) -> tuple[str, int | None]:
         raise _fail(f,
                     f"bad step in {item!r} (expected something like '*/15' or '1-30/2')",
                     f"{item!r} 里的步长写错了（应该是 '*/15' 或 '1-30/2' 这种形式）")
-    step = int(step_text)
+    step = _capped_int(f, step_text)
     if step <= 0:
         raise _fail(f,
                     f"step in {item!r} must be a positive integer, got {step}",
@@ -296,28 +324,28 @@ def _parse_dom(index: int, raw: str) -> Field:
     for item_text in _split_items(f):
         upper = item_text.upper()
         if upper == "L":
-            f.dom_last_offsets.append(0)
+            _append_unique(f.dom_last_offsets, 0)
             continue
         if upper == "LW":
             f.dom_last_weekday = True
             continue
-        m = re.fullmatch(r"L-(\d+)", upper)
+        m = re.fullmatch(r"L-([0-9]+)", upper)
         if m:
-            offset = int(m.group(1))
+            offset = _capped_int(f, m.group(1))
             if offset > 30:
                 raise _fail(f,
                             f"{item_text!r}: the offset in 'L-n' must be between 0 and 30",
                             f"{item_text!r}：'L-n' 里的 n 要在 0 到 30 之间")
-            f.dom_last_offsets.append(offset)
+            _append_unique(f.dom_last_offsets, offset)
             continue
-        m = re.fullmatch(r"(\d+)W", upper)
+        m = re.fullmatch(r"([0-9]+)W", upper)
         if m:
-            day = int(m.group(1))
+            day = _capped_int(f, m.group(1))
             if not (1 <= day <= 31):
                 raise _fail(f,
                             f"{item_text!r}: the day in 'dW' must be between 1 and 31",
                             f"{item_text!r}：'dW' 里的日期要在 1 到 31 之间")
-            f.dom_nearest_weekdays.append(day)
+            _append_unique(f.dom_nearest_weekdays, day)
             continue
         try:
             item, item_values = _parse_numeric_item(f, item_text, None, "", "")
@@ -352,21 +380,21 @@ def _parse_dow(index: int, raw: str) -> Field:
             values.add(6)  # a bare 'L' in day-of-week means Saturday
             f.items.append(Item("value", 6))
             continue
-        m = re.fullmatch(r"([A-Za-z]+|\d+)#(\d+)", item_text)
+        m = re.fullmatch(r"([A-Za-z]+|[0-9]+)#([0-9]+)", item_text)
         if m:
             weekday = _resolve(f, m.group(1), names, "sun-sat", "星期名 sun-sat") % 7
-            n = int(m.group(2))
+            n = _capped_int(f, m.group(2))
             if not (1 <= n <= 5):
                 raise _fail(f,
                             f"{item_text!r}: the number in 'd#n' must be between 1 and 5",
                             f"{item_text!r}：'d#n' 里的 n 要在 1 到 5 之间")
-            f.dow_nths.append((weekday, n))
+            _append_unique(f.dow_nths, (weekday, n))
             continue
-        m = re.fullmatch(r"([A-Za-z]+|\d+)L", item_text, re.IGNORECASE)
+        m = re.fullmatch(r"([A-Za-z]+|[0-9]+)L", item_text, re.IGNORECASE)
         if m and "/" not in item_text and "-" not in item_text \
             and item_text.lower() not in MONTH_NAMES:
             weekday = _resolve(f, m.group(1), names, "sun-sat", "星期名 sun-sat") % 7
-            f.dow_lasts.append(weekday)
+            _append_unique(f.dow_lasts, weekday)
             continue
         if "#" in item_text:
             raise _fail(
@@ -374,17 +402,17 @@ def _parse_dow(index: int, raw: str) -> Field:
                 f"could not parse {item_text!r} (the '#' form looks like '5#3' "
                 "for the third Friday)",
                 f"无法解析 {item_text!r}（'#' 的写法像 '5#3'，表示第三个周五）")
-        if re.fullmatch(r"\d+W|LW", upper):
+        if re.fullmatch(r"[0-9]+W|LW", upper):
             raise _fail(f,
                         f"{item_text!r}: 'W' is only allowed in the day of month field",
                         f"{item_text!r}：'W' 只能用在日期字段")
-        m = re.fullmatch(r"([A-Za-z]+|\d+)/(\d+)", item_text)
+        m = re.fullmatch(r"([A-Za-z]+|[0-9]+)/([0-9]+)", item_text)
         if m:
             # 'mon/2' style: walk from the value to Saturday (6), the same
             # cap croniter uses; a leading 7 is Sunday and is normalized
             # to 0 before walking, so '7/2' means {0, 2, 4, 6}.
             start = _resolve(f, m.group(1), names, "sun-sat", "星期名 sun-sat")
-            step = int(m.group(2))
+            step = _capped_int(f, m.group(2))
             if step <= 0:
                 raise _fail(f,
                             f"step in {item_text!r} must be a positive integer, "
