@@ -127,3 +127,30 @@ def test_field_count_error_with_non_ascii_year_token():
     # Regression: the year-field detector had the same isdigit() hole.
     e = err("0 3 * * 1-5 ²⁰²⁶")
     assert "expected 5 fields" in e.en and "got 6" in e.en
+
+
+def test_huge_digit_counts_are_clean_errors_not_tracebacks():
+    # Regression: a few thousand digits hit the interpreter's int()
+    # conversion limit and leaked a raw ValueError.  Every path that
+    # turns user digits into an int must cap the digit count first:
+    # value, step, L-n, dW, d#n and the day-of-week step forms.
+    big = "9" * 5000
+    for expression in [f"{big} * * * *", f"*/{big} * * * *",
+                       f"0 0 L-{big} * *", f"0 0 {big}W * *",
+                       f"0 0 * * 5#{big}", f"0 0 * * 5/{big}",
+                       f"0 0 * * {big}/2", f"0 0 * * {big}#2",
+                       f"0 0 * * {big}L"]:
+        e = err(expression)
+        assert "too many digits" in e.en
+        assert "位数太多" in e.zh
+        assert big not in e.en  # the huge token is not echoed back
+
+
+def test_non_ascii_digits_in_quartz_specials_are_rejected():
+    # Regression: the special-form patterns used \d, which matches
+    # non-ASCII digits, so these were accepted while the same digits
+    # in a plain field were rejected.
+    for expression in ["0 0 L-٢ * *", "0 0 ١٥W * *", "0 0 * * ٥#٢",
+                       "0 0 * * ٥L", "0 0 * * ٥/٢"]:
+        e = err(expression)
+        assert "field" in e.en
