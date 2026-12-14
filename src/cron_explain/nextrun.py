@@ -21,9 +21,15 @@ from .parser import CronExpression, Field, expanded_is_star
 _ONE_MINUTE = timedelta(minutes=1)
 _ONE_HOUR = timedelta(hours=1)
 _ONE_DAY = timedelta(days=1)
-# Generous bound: a Feb-29 schedule repeats at least every 8 years
-# (2096 -> 2104 across a non-leap century year), so 10 years is safe.
-_SEARCH_YEARS = 10
+# Generous bound.  A Feb-29 schedule repeats at least every 8 years
+# (2096 -> 2104 across a non-leap century year), but rarer schedules
+# exist: the fifth Saturday of February ('0 0 * 2 6#5') needs a leap
+# February whose 29th is a Saturday, which can be decades apart —
+# from 2026 the next one is 2048-02-29.  40 years covers that with
+# room to spare, and an impossible schedule still exhausts the window
+# quickly because the search jumps month by month, not minute by
+# minute.
+_SEARCH_YEARS = 40
 
 
 def _cron_dow(dt: datetime) -> int:
@@ -101,44 +107,65 @@ def _start_of_next_hour(dt: datetime) -> datetime:
     return dt.replace(minute=0) + _ONE_HOUR
 
 
+def _deadline(cand: datetime) -> datetime:
+    """The search horizon after `cand`, clamped to the calendar's end.
+
+    Without the clamp, a start time in the 990s plus the search
+    window overflows datetime's year-9999 limit.
+    """
+    try:
+        return cand + timedelta(days=366 * _SEARCH_YEARS)
+    except OverflowError:
+        return datetime.max.replace(tzinfo=cand.tzinfo)
+
+
 def next_runs(expr: CronExpression, from_dt: datetime, count: int = 5) -> list[datetime]:
     """The next `count` run times strictly after `from_dt`.
 
     `from_dt` must be timezone-aware; results carry the same tzinfo.
     Returns fewer than `count` entries (possibly none) when the schedule
-    has no match inside the search window.
+    has no match inside the search window.  Raises OverflowError when
+    `from_dt` is so close to year 9999 that not even the search can be
+    represented; if some runs were already found before the calendar
+    ran out, those are returned instead.
     """
     if from_dt.tzinfo is None:
         raise ValueError("from_dt must be timezone-aware")
-    cand = from_dt.replace(second=0, microsecond=0) + _ONE_MINUTE
-    deadline = cand + timedelta(days=366 * _SEARCH_YEARS)
     hours = sorted(expr.hour.values)
     minutes = sorted(expr.minute.values)
     results: list[datetime] = []
-    while len(results) < count and cand <= deadline:
-        if cand.month not in expr.month.values:
-            cand = _first_of_next_month(cand)
-            continue
-        if not _day_matches(expr, cand):
-            cand = (cand + _ONE_DAY).replace(hour=0, minute=0)
-            continue
-        if cand.hour not in expr.hour.values:
-            later = [h for h in hours if h > cand.hour]
-            if later:
-                cand = cand.replace(hour=later[0], minute=0)
-            else:
+    try:
+        cand = from_dt.replace(second=0, microsecond=0) + _ONE_MINUTE
+        deadline = _deadline(cand)
+        while len(results) < count and cand <= deadline:
+            if cand.month not in expr.month.values:
+                cand = _first_of_next_month(cand)
+                continue
+            if not _day_matches(expr, cand):
                 cand = (cand + _ONE_DAY).replace(hour=0, minute=0)
-            continue
-        if cand.minute not in expr.minute.values:
-            later = [m for m in minutes if m > cand.minute]
-            if later:
-                cand = cand.replace(minute=later[0])
-            else:
-                cand = _start_of_next_hour(cand)
-            continue
-        results.append(cand)
-        # Push the window out: a Feb-29 schedule fires every 4 years, so
-        # asking for several runs legitimately spans more than 10 years.
-        deadline = max(deadline, cand + timedelta(days=366 * _SEARCH_YEARS))
-        cand = cand + _ONE_MINUTE
+                continue
+            if cand.hour not in expr.hour.values:
+                later = [h for h in hours if h > cand.hour]
+                if later:
+                    cand = cand.replace(hour=later[0], minute=0)
+                else:
+                    cand = (cand + _ONE_DAY).replace(hour=0, minute=0)
+                continue
+            if cand.minute not in expr.minute.values:
+                later = [m for m in minutes if m > cand.minute]
+                if later:
+                    cand = cand.replace(minute=later[0])
+                else:
+                    cand = _start_of_next_hour(cand)
+                continue
+            results.append(cand)
+            # Push the window out: a rare schedule fires years apart,
+            # so asking for several runs legitimately spans more than
+            # one search window.
+            deadline = max(deadline, _deadline(cand))
+            cand = cand + _ONE_MINUTE
+    except OverflowError:
+        if results:
+            return results
+        raise
     return results
