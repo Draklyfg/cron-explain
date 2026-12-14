@@ -124,3 +124,32 @@ def test_full_range_dow_with_plain_dom_uses_or():
     runs = next_runs(parse("0 0 15 * 0-6"), at("2026-01-01T00:00"), 3)
     assert stamps(runs) == ["2026-01-02 00:00", "2026-01-03 00:00",
                             "2026-01-04 00:00"]
+
+
+def test_rare_schedule_beyond_ten_years_is_found():
+    # The fifth Saturday of February needs a leap February whose
+    # 29th is a Saturday; from 2026 that is 2048-02-29.  The old
+    # 10-year window reported this as possibly never firing.
+    runs = next_runs(parse("0 0 * 2 6#5"), at("2026-01-01T00:00"), 1)
+    assert stamps(runs) == ["2048-02-29 00:00"]
+
+
+def test_start_in_the_9900s_does_not_overflow():
+    # The search horizon is clamped to the end of the calendar
+    # instead of overflowing past year 9999.
+    runs = next_runs(parse("0 0 * * *"), at("9990-01-01T00:00"), 2)
+    assert stamps(runs) == ["9990-01-02 00:00", "9990-01-03 00:00"]
+
+
+def test_dst_fall_back_repeated_hour_listed_once():
+    # 2026-11-01 in America/New_York: clocks fall back, 01:xx
+    # happens twice in absolute time.  Wall-clock listing shows it
+    # once (the first pass), then moves on to 02:00.
+    tz = ZoneInfo("America/New_York")
+    start = datetime(2026, 11, 1, 0, 58, tzinfo=tz)
+    runs = next_runs(parse("* * * * *"), start, 130)
+    wall = [r.strftime("%H:%M") for r in runs]
+    assert wall.count("01:30") == 1
+    assert sum(1 for w in wall if w.startswith("01:")) == 60
+    first_0130 = next(r for r in runs if r.strftime("%H:%M") == "01:30")
+    assert first_0130.utcoffset().total_seconds() == -4 * 3600
