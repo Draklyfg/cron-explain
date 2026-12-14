@@ -4,7 +4,7 @@ from .explain import Explanation, explain
 from .nextrun import next_runs
 from .parser import CronError, CronExpression, parse
 
-__version__ = "0.1.1"
+__version__ = "0.1.2"
 __all__ = [
     "CronError",
     "CronExpression",
