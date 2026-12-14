@@ -42,7 +42,18 @@ def _parse_from(text: str, tz: ZoneInfo, lang: str) -> datetime | None:
         return None
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=tz)
-    return dt.astimezone(tz)
+    try:
+        return dt.astimezone(tz)
+    except OverflowError:
+        # e.g. 9999-12-31T23:59+00:00 converted to a zone ahead of UTC
+        # lands in year 10000, which datetime cannot represent.
+        _err(lang,
+             f"--from {text!r} is too close to the end of the calendar "
+             "(year 9999) to convert to the chosen time zone; pick an "
+             "earlier time",
+             f"--from 的时间 {text!r} 太接近日历的尽头（9999 年），换算到"
+             "所选时区时会超出可表示的范围；请选一个更早的时间")
+        return None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -131,6 +142,13 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         runs = next_runs(expr, start, args.count)
+    except OverflowError:
+        _err(lang,
+             "the start time is too close to the end of the calendar "
+             "(year 9999) to compute next runs; pick an earlier --from",
+             "起始时间太接近日历的尽头（9999 年），算不出接下来的运行"
+             "时间；请把 --from 选得更早一些")
+        return 2
     except ValueError as e:  # pragma: no cover - defensive
         _err(lang, str(e), str(e))
         return 2
@@ -152,9 +170,9 @@ def main(argv: list[str] | None = None) -> int:
             hint_en = " February never has 30 or 31 days."
             hint_zh = " 二月永远不会有 30 日或 31 日。"
         _err(lang,
-             "no run times found in the next 10 years — the schedule may "
+             "no run times found in the next 40 years — the schedule may "
              f"never fire.{hint_en}",
-             f"未来 10 年里一次都不会运行——这个计划可能永远不会触发。{hint_zh}")
+             f"未来 40 年里一次都不会运行——这个计划可能永远不会触发。{hint_zh}")
         return 1
     for run in runs:
         if lang == "zh":
